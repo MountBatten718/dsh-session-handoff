@@ -1,8 +1,10 @@
-// 客户端 bundle 构建：零依赖，用 Node 内建的 TypeScript 类型剥离（Node ≥ 22.13）。
+// 客户端 bundle 构建：**不用 tsdown / esbuild**，用 Node 26 内建的 TypeScript 剥离。
 //
-// 为什么不用 tsdown / esbuild：本插件不安装任何构建依赖，而 tsdown 依赖 esbuild 二进制。
-// 本脚本在没有任何 node_modules 的情况下也能构建出可加载的 bundle，产物契约是：
-//   `window.__ModuleLoader__.load({ id, factory })`，react 走外部，其余全部内联。
+// 为什么另起一个脚本（而不是 `npm run build` 走 tsdown）：
+//   本机**没有为本项目装 node_modules**（任务书明令禁止 `npm install`），
+//   而 tsdown 依赖 esbuild 二进制。生产打包仍应走 `tsdown.config.ts`；
+//   本脚本是"零依赖也能构建出可加载 bundle"的兜底路径，产物契约与 tsdown 完全一致
+//   （`window.__ModuleLoader__.load({ id, factory })`，react 走外部，其余全部内联）。
 //
 // 用法：`node scripts/build-client.mjs`
 //
@@ -22,7 +24,7 @@ const root = resolve(here, '..')
 const ENTRY = resolve(root, 'src/client/index.ts')
 const OUT = resolve(root, 'lib/client.js')
 
-/** 某些打包器的 `?raw` 后缀（本脚本不吃这个后缀，遇到就报错）。 */
+/** vite/tsdown 的 `?raw` 后缀（本脚本不吃这个后缀，遇到就报错）。 */
 const RAW_SUFFIX = '?raw'
 
 /**
@@ -220,7 +222,7 @@ export function assertBundleUpToDate(expected, actual, outPath) {
 }
 
 // `--check`：校验"能不能构建出正确产物" + "磁盘产物是否与源码一致"，**不落盘**——
-// 让 CI 或任何机器（不装 node_modules）也能验证构建链路。
+// 让 `npm test` 也能在没装 node_modules 的机器上验证构建链路。
 const checkOnly = process.argv.includes('--check')
 if (checkOnly) {
   // ① 语法自检：让 Node 自己解析一遍（bundle 是纯 CJS 片段 + 一层包裹）

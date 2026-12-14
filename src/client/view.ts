@@ -1,5 +1,5 @@
 // 客户端半区的**纯**辅助：DTO → 视图模型、颜色/文案、进度条几何、远程调用归一化。
-// 这一层不碰 React、不碰 DOM、不碰 ctx，因此可以脱离浏览器用纯 Node 单元测试。
+// 这一层不碰 React、不碰 DOM、不碰 ctx，因此可以纯 Node 单测（`test/client-view.test.mjs`）。
 //
 // 三色、N 轮、明细表、确认卡片状态机全部直接 import `lib/handoff-health.mjs`
 // （宿主与客户端**共用同一份纯计算**，两侧永远不会漂移）。
@@ -1524,6 +1524,16 @@ export function handoffPreviewOf(input: { note: string; sectionTitles: readonly 
 } {
   const note = typeof input.note === 'string' ? input.note : ''
   const titles = Array.isArray(input.sectionTitles) ? input.sectionTitles : []
+  // 2026-11-21 文档重排：开头多一块「接手须知」（停在哪 / 第一个动作 / 出计划的规则），
+  // 末尾多一块「用户最近 5 轮原话」；中间仍是 5 个固定小节。
+  const receptionItem: HandoffPreviewItem = {
+    n: '接手须知',
+    c: '旧会话停在哪、你的第一个动作、先出计划的规则',
+  }
+  const quoteItem: HandoffPreviewItem = {
+    n: `${titles.length + 1}. 用户最近 5 轮原话`,
+    c: '你最近 5 轮的原话（仅用户侧，原样）',
+  }
   const noteItems: HandoffPreviewItem[] = note.length > 0
     ? [{ n: R4_TEXTS.PREVIEW_NOTE_ITEM, c: note }]
     : []
@@ -1531,7 +1541,7 @@ export function handoffPreviewOf(input: { note: string; sectionTitles: readonly 
     n: `${index + 1}. ${title}`,
     c: PREVIEW_SECTION_HINTS[title] ?? '由本次会话整理',
   }))
-  const items = [...noteItems, ...sectionItems]
+  const items = [receptionItem, ...noteItems, ...sectionItems, quoteItem]
   return {
     items,
     hint: R4_TEXTS.PREVIEW_HINT_TEMPLATE.replace('{n}', String(items.length)),
@@ -1541,7 +1551,7 @@ export function handoffPreviewOf(input: { note: string; sectionTitles: readonly 
 
 /** 每个固定小节在预览里的一句"会写什么"（视觉占位，不是真实内容）。 */
 const PREVIEW_SECTION_HINTS: Readonly<Record<string, string>> = Object.freeze({
-  用户需求: '从本次会话提炼你的目标与原话',
+  用户需求: '从本次会话提炼你的目标与原话（末尾自动附最近 5 轮用户原话）',
   方案梗概: '模型总结最近几轮的做法与取舍',
   已完成: '列出已经做完的事与产物',
   涉及文件与产物: '列出碰过的文件与产物',

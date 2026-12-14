@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-handoff",
-  "version": "0.3.1",
-  "description": "Hand your long DSH session over to a fresh one: /handoff summarizes the recent conversation with an LLM, creates a clean new session in the same workspace, injects the summary as its first message, and auto-opens it. The origin session is unchanged.",
+  "version": "0.3.3",
+  "description": "Hand your long session over to a fresh one: /handoff summarizes the recent conversation with an LLM, creates a clean new session in the same workspace, injects the summary as its first message, and auto-opens it. The origin session is unchanged.",
   "type": "module",
   "main": "index.mjs",
   "exports": {
@@ -23,8 +23,15 @@
   ],
   "scripts": {
     "build": "node scripts/build-client.mjs",
-    "build:check": "node scripts/build-client.mjs --check",
-    "prepack": "npm run build"
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build:check && npm run test:host",
+    "test:host": "node --test test/handoff.test.mjs test/session-events.test.mjs test/rpc-wire-shape.test.mjs test/handoff-trace.test.mjs test/client-parse.test.ts test/client-view.test.mjs test/handoff-config.test.mjs test/handoff-template.test.mjs test/handoff-policy.test.mjs test/handoff-metrics.test.mjs test/handoff-safety.test.mjs test/handoff-doc.test.mjs test/handoff-doc-persist.test.mjs test/handoff-exec.test.mjs test/handoff-subagents.test.mjs test/handoff-subagent-guard.test.mjs test/handoff-stats-bounded.test.mjs test/handoff-r4.test.mjs test/handoff-controller.test.mjs test/handoff-auto-guard.test.mjs test/handoff-health.test.mjs test/handoff-report.test.mjs test/handoff-store.test.mjs test/handoff-docs.test.mjs test/handoff-confirm.test.mjs test/handoff-summary-truncate.test.mjs test/summary-budget.test.mjs test/typert-optional-params.test.mjs test/rpc-outcome-shapes.test.mjs test/dsh-llm-bridge.test.mjs test/dsh-kernel.test.mjs test/tokens-baseline.test.mjs test/typert-manifest.test.mjs test/spec-conformance.test.mjs",
+    "test:ci": "node --test test/handoff.test.mjs test/session-events.test.mjs test/rpc-wire-shape.test.mjs test/handoff-trace.test.mjs test/client-parse.test.ts test/client-view.test.mjs test/handoff-config.test.mjs test/handoff-template.test.mjs test/handoff-policy.test.mjs test/handoff-metrics.test.mjs test/handoff-safety.test.mjs test/handoff-doc.test.mjs test/handoff-doc-persist.test.mjs test/handoff-exec.test.mjs test/handoff-subagents.test.mjs test/handoff-subagent-guard.test.mjs test/handoff-stats-bounded.test.mjs test/handoff-r4.test.mjs test/handoff-controller.test.mjs test/handoff-auto-guard.test.mjs test/handoff-health.test.mjs test/handoff-report.test.mjs test/handoff-store.test.mjs test/handoff-docs.test.mjs test/handoff-confirm.test.mjs test/handoff-summary-truncate.test.mjs test/summary-budget.test.mjs test/typert-optional-params.test.mjs test/rpc-outcome-shapes.test.mjs test/dsh-llm-bridge.test.mjs test/dsh-kernel.test.mjs test/tokens-baseline.test.mjs",
+    "test:unit": "node --experimental-strip-types --test test/handoff-health.test.mjs test/client-view.test.mjs test/handoff.test.mjs test/client-parse.test.ts",
+    "test:component": "vitest run",
+    "prepack": "npm run typecheck && npm run build",
+    "build:tsdown": "tsdown",
+    "build:check": "node scripts/build-client.mjs --check"
   },
   "keywords": [
     "deepseek-harness",
@@ -52,22 +59,27 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-llm": "^0.1.0-rc.5 || ^0.1.1-rc.2 || >=0.2.0-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-session": "^0.1.0-rc.5 || ^0.1.1-rc.2 || >=0.2.0-rc.1 <0.3.0-0",
+    "@deepseek-ai/dsh-llm": "^0.1.0-rc.5 || ^0.1.1-rc.2 || >=0.2.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-session": "^0.1.0-rc.5 || ^0.1.1-rc.2 || >=0.2.0-rc.1 <0.4.0-0",
     "@deepseek-ai/schemastery": ">=3.0.0",
     "react": "^18.2.0 || ^19.0.0"
   },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/react": "^16.3.2",
+    "@types/node": "^22.20.1",
+    "@types/react": "~18.3.1",
+    "@types/react-dom": "^18.3.5",
+    "jsdom": "^29.1.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tsdown": "^0.22.2",
+    "typescript": "~5.7.2",
+    "vitest": "^4.1.10"
+  },
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": "^0.1.0-rc.5 || ^0.1.1-rc.2 || >=0.2.0-rc.1 <0.3.0-0"
+    "dsh": "^0.1.0-rc.5 || ^0.1.1-rc.2 || >=0.2.0-rc.1 <0.4.0-0"
   },
-  "license": "MIT",
-  "homepage": "https://github.com/MountBatten718/dsh-session-handoff#readme",
-  "repository": {
-    "type": "git",
-    "url": "git@github.com:MountBatten718/dsh-session-handoff.git"
-  },
-  "bugs": {
-    "url": "https://github.com/MountBatten718/dsh-session-handoff/issues"
-  }
+  "license": "MIT"
 }

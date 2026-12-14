@@ -23,7 +23,8 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from './lib/dsh-llm-bridge.mjs'
 import { COMMAND_NAME, DEFAULTS, LIMITS, PLUGIN_NAME, REASONING_EFFORTS, SESSION_EVENT_INJECT } from './lib/constants.mjs'
 import { KNOWN_CONFIG_KEYS, resolveConfig, validateConfigKeys } from './lib/handoff-config.mjs'
-import { HANDOFF_NARRATIVE_PROMPT, buildHandoffFacts, formatTurnOutline } from './lib/handoff-doc.mjs'
+import { HANDOFF_NARRATIVE_PROMPT, buildHandoffFacts, extractRecentUserQuotes, formatTurnOutline, parseNarrativeTitle } from './lib/handoff-doc.mjs'
+import { HANDOFF_TEMPLATE_VERSION, effectiveHandoffTemplate, templateUpgradePatch } from './lib/handoff-template.mjs'
 import { docFileName, persistHandoffDoc, resolveDocDir } from './lib/handoff-docs.mjs'
 import { createConfigPersist, createConfigStore } from './lib/handoff-store.mjs'
 import { createHandoffController, SERVICE_NAME } from './lib/handoff-controller.mjs'
@@ -33,6 +34,7 @@ import { composeForPreset, resolveRoute } from './lib/handoff-exec.mjs'
 import { generateSummary } from './lib/llm.mjs'
 import { composeHandoffDoc, extractRecentMessages, parseHandoffArgs } from './lib/summary.mjs'
 import { EVENTS_UNAVAILABLE_REASON, sessionEvents } from './lib/session-events.mjs'
+import { readProjection } from './lib/projection-read.mjs'
 import { withAbortTimeout } from './lib/timeout.mjs'
 
 export const name = PLUGIN_NAME
@@ -134,7 +136,10 @@ export function apply(ctx, config = {}) {
     description: 'Summarize this session and continue in a fresh one: creates a new session in the same workspace with the LLM-generated handoff summary as its first message; the origin session is unchanged.',
     input: { hint: '[<N>|all] (default 8)' },
     async handler(invocation) {
-      return handleHandoff(invocation, { ctx, logger, resolved, persistDoc })
+      // 2026-11-11：这里必须传**运行期配置对象** `live`（不是加载期快照 `resolved`）——
+      // 设置页保存的「交接模板」等改动要立即对 /handoff 生效，不能等重启 DSH。
+      // `live` 在下方声明，但 handler 只在命令真正执行时被调用（同 `persistDoc` 的写法）。
+      return handleHandoff(invocation, { ctx, logger, resolved: live, persistDoc })
     },
   })
 
@@ -152,6 +157,28 @@ export function apply(ctx, config = {}) {
   const live = configStore.config
   // 把加载期解析出来的值灌进去（store 只认原始配置，这里是同一份语义）。
   Object.assign(live, resolved)
+
+  // —— 单一模板 + 版本覆盖（2026-11-21）——
+  // 模板只有一份：配置里的 `handoffTemplate`。插件升级后如果默认模板变了（版本号 = 默认文本哈希），
+  // 就用新默认**覆盖**旧模板（用户手改的也覆盖）——用户要求"新的覆盖旧的，只保留一份最新的"。
+  // 异步执行：落盘失败不能影响插件启动，但要留下日志。
+  void (async () => {
+    try {
+      const patch = templateUpgradePatch({
+        version: live.handoffTemplateVersion,
+        template: live.handoffTemplate,
+      })
+      if (patch === undefined) return
+      const result = await configStore.update(patch)
+      if (result.ok === true) {
+        logger.info(`session-handoff: handoff template upgraded to ${HANDOFF_TEMPLATE_VERSION}`)
+      } else {
+        logger.warn(`session-handoff: handoff template upgrade failed: ${String(result.error ?? 'unknown')}`)
+      }
+    } catch (error) {
+      logger.warn(`session-handoff: handoff template upgrade failed: ${String(error?.message ?? error)}`)
+    }
+  })()
 
   const controller = createHandoffController({
     ctx,
@@ -176,7 +203,7 @@ export function apply(ctx, config = {}) {
         let turnMemory = ''
         try {
           const projections = ctx.get('sessionProjections')
-          const outline = projections?.stateOf?.(session, 'turnOutline')
+          const outline = readProjection(projections, session, 'turnOutline')
           const formatted = formatTurnOutline(outline)
           if (formatted.length > 0) turnMemory = `\n\n【逐轮记忆（DSH 投影：每轮"要什么/做了什么"）】\n${formatted}`
         } catch (error) {
@@ -193,7 +220,8 @@ export function apply(ctx, config = {}) {
             maxInputChars: cfg.maxInputChars,
             maxTokens: cfg.maxTokens,
             reasoningEffort: cfg.reasoningEffort,
-            system: HANDOFF_NARRATIVE_PROMPT,
+            // 用户保存了交接模板就用用户的；没设置（空 / 纯空白）就用内置模板兜底。
+            system: effectiveHandoffTemplate(cfg.handoffTemplate) ?? HANDOFF_NARRATIVE_PROMPT,
           },
           facts: narrativeInput,
           signal: narrativeSignal,
@@ -253,10 +281,26 @@ export function apply(ctx, config = {}) {
   const rpcCancelPending = rpc.cancelPending.bind(rpc)
   Object.assign(rpc, {
     status: (sessionId) => controller.status(sessionId),
-    /** 同进程插件用对象调用（`handoffNow({ sessionId })`），RPC 用位置参数调用，两种签名都要支持。 */
-    handoffNow: (request) => (request !== null && typeof request === 'object'
-      ? rpcHandoffNow(request.sessionId, request.source)
-      : rpcHandoffNow(request)),
+    /**
+     * 同进程插件用对象调用（`handoffNow({ sessionId, note?, skillRefs? })`），
+     * RPC 网关用位置参数调用（`(sessionId, source, options)`），两种签名都要支持。
+     *
+     * ⚠️ 2026-12-05 修复（留言丢失事故）：旧适配器在两条分支里都把 **第三参丢了** ——
+     *   对象分支只传 `(sessionId, source)`，位置分支只传 `(sessionId)`。
+     *   结果：网关送来的 `options`（卡片留言 + 技能引用）从来没进过 RPC 服务，
+     *   交接文档里「交接人留言」一节从 R4 上线起就从未出现过。
+     *   现在：位置调用三参原样透传；对象调用把 note/skillRefs 拼回第三参。
+     */
+    handoffNow: (request, sourceArg, optionsArg) => (request !== null && typeof request === 'object'
+      ? rpcHandoffNow(
+        request.sessionId,
+        typeof request.source === 'string' ? request.source : sourceArg,
+        {
+          ...(request.note === undefined && (optionsArg?.note === undefined) ? {} : { note: request.note ?? optionsArg?.note }),
+          ...(request.skillRefs === undefined && (optionsArg?.skillRefs === undefined) ? {} : { skillRefs: request.skillRefs ?? optionsArg?.skillRefs }),
+        },
+      )
+      : rpcHandoffNow(request, sourceArg, optionsArg)),
     cancelPending: (request) => rpcCancelPending(request !== null && typeof request === 'object' ? request.sessionId : request),
     mode: () => live.autoMode,
     promptLevel: () => live.autoPromptLevel,
@@ -393,6 +437,8 @@ async function handleHandoff(invocation, { ctx, logger, resolved, persistDoc }) 
         maxInputChars: resolved.maxInputChars,
         maxTokens: resolved.maxTokens,
         reasoningEffort: resolved.reasoningEffort,
+        // 交接模板：没设置时 undefined（generateSummary 会回落到内置 HANDOFF_SYSTEM_PROMPT）。
+        system: effectiveHandoffTemplate(resolved.handoffTemplate),
       },
       signal: summarySignal,
     }), {
@@ -464,7 +510,22 @@ async function handleHandoff(invocation, { ctx, logger, resolved, persistDoc }) 
   // 3) 注入交接文档为新会话首条消息（user/message，自建 source kind，落日志）。
   //    这条路径**故意不唤醒**新会话（用户自己从侧边栏打开），所以必须自己 append；
   //    自动/手工硬切那条路径要立即唤醒，走 followup 就不能再 append（PK-009）。
-  const doc = composeHandoffDoc({ sourceId: session.id, sourceTitle: sessionTitleOf(session), summary: summary.text })
+  // 用户自定义模板可能照内置模板的写法带一行「标题：…」；手动 /handoff 的交接文档
+  // 由 composeHandoffDoc 自己拼抬头，不需要这一行（有就剥掉；剥完为空就保留原文）。
+  // ⚠️ 只认**第一个非空行**是标题行：parseNarrativeTitle 的正则会在任意一行命中，
+  //    直接用它剥会把正文里正常出现的「标题：…」也删掉（2026-11-11 复核 P2）。
+  const firstNonEmptyLine = String(summary.text).split('\n').find((line) => line.trim().length > 0) ?? ''
+  const titleLineRe = /^[ \t]*(?:标题|title)[ \t]*[:：]/i
+  const summaryBody = titleLineRe.test(firstNonEmptyLine)
+    ? parseNarrativeTitle(summary.text).rest
+    : summary.text
+  const doc = composeHandoffDoc({
+    sourceId: session.id,
+    sourceTitle: sessionTitleOf(session),
+    summary: summaryBody.trim().length > 0 ? summaryBody : summary.text,
+    // 用户要求（2026-11-16）：每次交接都附上用户最近 5 轮原话（仅用户侧）。
+    recentUserQuotes: extractRecentUserQuotes(events),
+  })
   try {
     child.append(SESSION_EVENT_INJECT, createUserMessage({
       content: [{ type: 'text', text: doc }],

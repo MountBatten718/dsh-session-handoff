@@ -1,7 +1,8 @@
 // 样式入口：设计令牌逐字副本 + 本插件样式。
 //
-// 令牌来源：DSH 桌面端主题变量（prism.css v2），副本见 `lib/client/tokens.css`。
-// 组件里**禁止**出现任何硬编码色值/字号，样式统一由本文件与令牌提供。
+// 令牌来源：`产品与开发文档/模块化文档四件套/_shared/prism.css`（v2，2026-09-27），
+// 副本放在 `lib/client/tokens.css`，由 `test/spec-conformance.test.mjs` 校验与源文件**逐字一致**。
+// 组件里**禁止**出现任何硬编码色值/字号（同一条测试也会扫 `.ts`/`.tsx`）。
 //
 // ⚠️ 令牌同时挂在 `.dark` 下（与 prism.css 一致），因此**暗色模式不需要任何组件分支**。
 
@@ -320,6 +321,17 @@ div[data-slot="conversation.input.dock"]:has(.${CSS_NS}-health){display:flex !im
  * 代价（必须知情）：同槽位里**任何**插件的条目都会变成按内容宽度——包括宿主自带的待办/队列面板，
  * 它们原本是整宽，现在会缩到内容宽度（但仍受 max-width:100% 保护，不会溢出）。 */
 div[data-slot="conversation.input.dock"]:has(.${CSS_NS}-health) > *{flex:0 1 auto;min-width:0;width:auto;max-width:100%;margin:0}
+/* DSH 0.3（2026-12-14 实机）：宿主给 list 类槽位的**每个条目**加了一层新包装
+ * 「div[data-slot-item]」（内联 display:contents，不产生盒子）——上面那条「> *」补丁的瞄准点
+ * 从此落在包装层上、打在空气里：cost-meter 配额条 .cm-qstrip 的 width:100% 重新生效，
+ * 独占一整行，把健康度行挤到另一行（用户截图实测"一行变两行"）。
+ * 修法：把包装从 display:contents 变回真实盒子（display:block）并按内容收缩——
+ * ⚠️ 必须 !important：包装的 display 是**内联**样式，普通声明赢不过；
+ * ⚠️ 变回盒子后，width:100% 的条目以**包装**为基准解析，自然回落到内容宽度，
+ *   不与 .cm-qstrip 的类名耦合（0.2 时代 (0,3,1) vs (0,1,0) 特异性打法在 0.3 失效的根因即此）。
+ * 本插件自己的健康度行也在包装里：.so-health 的 width:fit-content 与 align-self 不受影响
+ * （align-self 作用于 flex 项=包装，包装高=内容高，视觉不变）。 */
+div[data-slot="conversation.input.dock"]:has(.${CSS_NS}-health) > [data-slot-item]{display:block !important;flex:0 1 auto;min-width:0;width:auto;max-width:100%;margin:0}
 .${CSS_NS}-health{position:relative;display:flex;flex-direction:column;gap:var(--space-2);align-self:center;flex:0 1 auto;width:fit-content;min-width:0;max-width:100%;margin:0;padding:0;box-sizing:border-box;color:var(--fg-secondary);font-size:var(--text-sm);line-height:var(--leading-sm)}
 .${CSS_NS}-health-main{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap}
 .${CSS_NS}-meter{display:flex;align-items:center;gap:var(--space-2);min-width:0}
@@ -405,6 +417,11 @@ div[data-slot="conversation.input.dock"]:has(.${CSS_NS}-health) > *{flex:0 1 aut
 .${CSS_NS}-card-title{margin:0;font-size:var(--text-lg);font-weight:var(--weight-semibold);line-height:var(--leading-lg);color:var(--fg-primary)}
 .${CSS_NS}-card-desc{margin:var(--space-2) 0 0;font-size:var(--text-sm);color:var(--fg-muted)}
 .${CSS_NS}-card-desc strong{font-weight:var(--weight-semibold);color:var(--fg-secondary)}
+
+/* —— 交接模板文本域（设置页「交接模板」模块，2026-11-11） —— */
+.${CSS_NS}-template-input{display:block;width:100%;box-sizing:border-box;min-height:160px;max-height:420px;padding:var(--space-3);border:1px solid var(--border-default);border-radius:var(--radius-md);background:var(--bg-surface);color:var(--fg-primary);font-family:inherit;font-size:var(--text-sm);line-height:var(--leading-base);resize:vertical;overflow-y:auto}
+.${CSS_NS}-template-input:focus{outline:2px solid var(--brand-200);outline-offset:1px}
+.${CSS_NS}-template-input:disabled{opacity:.6;cursor:not-allowed}
 
 /* —— 设置项行（原型 .setting-row / .setting-label / .setting-control） —— */
 .${CSS_NS}-setting-row{display:flex;gap:var(--space-4);align-items:center;padding:var(--space-3) 0}

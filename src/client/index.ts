@@ -6,7 +6,7 @@
 //
 // ⚠️ 与宿主通信**只能**走 `ctx.remote.$mount(contribution)` + `ctx.get('remote.sessionHandoff')`：
 //    客户端插件的 `ctx.get('sessionHandoff')` 拿不到宿主进程里的那个对象（两侧不是同一张服务表）。
-//    （宿主与客户端不共享服务表，只有 Typert 远程通道能跨进程调用。）
+//    完整证据见 `docs/client-host-rpc.md`。
 //
 // ⚠️ 本文件**不 import 任何宿主 UI 包**：只用 react + 原生元素 + 本地 CSS 变量。
 //    插槽名与包名对了不代表能当 API 用（PK-008）。
@@ -74,9 +74,33 @@ import {
 // 默认值取宿主配置模块的**同一份**（不在客户端再写一个 50，避免两边漂移）。
 import { HANDOFF_DEFAULTS, HANDOFF_LIMITS } from '../../lib/handoff-config.mjs'
 // R4：卡片逐字文案与限长与宿主同源（清单 §3.7）。
-import { R4_TEXTS, R4_HINTS, R5_HINTS, SUBAGENT_TEXTS, CLIENT_STATS_TIMEOUT_MS, HANDOFF_DOC_SECTION_TITLES, MAX_NOTE_CHARS } from '../../lib/constants.mjs'
+import { R4_TEXTS, R4_HINTS, R5_HINTS, SUBAGENT_TEXTS, CLIENT_STATS_TIMEOUT_MS, HANDOFF_DOC_SECTION_TITLES, MAX_NOTE_CHARS, MANUAL_SUBAGENT_DRAIN_TIMEOUT_MIN, MAX_HANDOFF_TEMPLATE_CHARS } from '../../lib/constants.mjs'
+// 交接模板的内置兜底：设置页要能原样展示/填入，与宿主同一份文本。
+import { HANDOFF_TEMPLATE_DEFAULT } from '../../lib/handoff-template.mjs'
+
+/**
+ * 交接模板文本域的**展示值**：没保存自定义模板时显示内置模板（当前生效的那份），
+ * 而不是一个空框 —— 用户要求（2026-11-16）：设置页要能一直看到"最新生效的部分"。
+ * @param hostTemplate - 宿主配置里的 `handoffTemplate`（空 = 没设置）。
+ * @returns 要显示在文本域里的模板文本。
+ */
+export function templateDraftOf(hostTemplate: string | undefined): string {
+  return typeof hostTemplate === 'string' && hostTemplate.trim().length > 0 ? hostTemplate : HANDOFF_TEMPLATE_DEFAULT
+}
+
+/**
+ * 保存交接模板时送什么（2026-11-21 起模板只有一份，始终存原文）。
+ *
+ * 空 / 纯空白 = 恢复默认模板；否则原样保存用户这份。
+ * 插件升级时如果默认模板变了，宿主会用新默认覆盖这里的值（用户要求"新的覆盖旧的"）。
+ * @param draft - 文本域当前内容。
+ * @returns 要提交给宿主的 `handoffTemplate` 值。
+ */
+export function templatePayloadOf(draft: string): string {
+  return draft.trim().length === 0 ? HANDOFF_TEMPLATE_DEFAULT : draft
+}
 import { resolveWithin } from '../../lib/timeout.mjs'
-// 设计令牌（`prism.css` 的逐字副本）+ 本插件样式表；两者都由构建脚本内联进 client.js。
+// 设计令牌（`_shared/prism.css` 的逐字副本）+ 本插件样式表；两者都由 tsdown 内联进 client.js。
 import './styles.ts'
 
 export const name = 'dsh-session-handoff-client'
@@ -117,7 +141,7 @@ interface HandoffClientCtx {
     register(options: Record<string, unknown>, component: ComponentType<Record<string, unknown>>): unknown
   }
   sessions: {
-    open(sessionId: string): void
+    open?(sessionId: string): void
     binding(sessionId: string): unknown
     scope?(sessionId: string): unknown
   }
@@ -208,6 +232,8 @@ interface ConfigPayload {
   childPlanFirst?: boolean
   /** R2（2026-10-14）：换会话前等子代理交卷的最长时间（分钟，1–60）。 */
   subagentDrainTimeoutMin?: number
+  /** 交接模板（2026-11-11）：空串 / 缺席 = 没设置，生成交接文档时用内置模板兜底。 */
+  handoffTemplate?: string
 }
 
 interface DecisionRecord {
@@ -440,7 +466,8 @@ function Meter(props: { label: string; text: string; fill?: number; marker?: num
 /**
  * 健康度行（S2）。
  *
- * 导出是为了方便做组件级验证：健康度行的轮询与失败提示只靠纯函数测不到。
+ * 导出是为了让 vitest 能直接渲染它做组件级验证（`test/HealthRow.test.tsx`）：
+ * 健康度行的轮询与失败提示只靠纯函数测不到。
  *
  * @param props - 属性。
  * @returns 元素。
@@ -512,7 +539,7 @@ export function HealthRow(props: { ctx: HandoffClientCtx; sessionId: string; sta
   const drainText = drainBannerTextOf(drainLatch.value)
 
   const levelToken = (model?.levelToken ?? 'ok') as 'ok' | 'warn' | 'danger'
-  // R6（2026-10-20 止血，维护者决定）：子代理会话**照常显示健康度**，但手动「换会话」置灰。
+  // R6（2026-10-20 止血，主理人裁决）：子代理会话**照常显示健康度**，但手动「换会话」置灰。
   // 判据来自宿主 RPC 的 `subagent` 字段（内核强制字段 + 投影算出来的），客户端不猜标题。
   const isSubagent = dto?.subagent === true
 
@@ -849,8 +876,8 @@ function WarnIcon(): ReactNode {
 /**
  * 设置页（S1）。
  *
- * 导出是为了方便做组件级验证：新会话三项的下拉联动、「完全权限」确认弹窗的回退、
- * 文档列表的展开都发生在渲染里。
+ * 导出是为了让 vitest 能直接渲染它做组件级验证（`test/SettingsPanel.test.tsx`）：
+ * 新会话三项的下拉联动、「完全权限」确认弹窗的回退、文档列表的展开都发生在渲染里。
  *
  * @param props - 属性。
  * @returns 元素。
@@ -868,6 +895,18 @@ export function SettingsPanel(props: { ctx: HandoffClientCtx }): ReactNode {
   const [draftRearm, setDraftRearm] = useState(String(HANDOFF_DEFAULTS.askRearmPercent))
   /** R2「等子代理交卷的最长时间」的草稿（分钟字符串，同款"保存 + 失败回滚"）。 */
   const [draftDrainMin, setDraftDrainMin] = useState(String(HANDOFF_DEFAULTS.subagentDrainTimeoutMin))
+  /** 「交接模板」草稿（空串 = 没设置，用内置模板兜底）。 */
+  const [draftTemplate, setDraftTemplate] = useState<string>(HANDOFF_TEMPLATE_DEFAULT)
+  /**
+   * 模板草稿是否有**未保存**的改动。
+   *
+   * 为什么要单独记：页面其它控件是"点一下就存"或"保存这几项"，保存成功后会把
+   * 全部草稿按宿主返回值重置；如果用户先改了模板、后又点了别的开关，那段没保存的
+   * 模板文字会被静默冲掉。这个标记让"没保存的模板草稿"不被别的保存动作覆盖。
+   */
+  const [templateDirty, setTemplateDirty] = useState(false)
+  /** 是否展开「内置模板」预览（默认收起，避免一屏全是提示词）。 */
+  const [templatePreviewOpen, setTemplatePreviewOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
   /** 模型目录（S1「新会话用什么样的」；host 旧版本可能没有这个方法）。 */
@@ -910,19 +949,26 @@ export function SettingsPanel(props: { ctx: HandoffClientCtx }): ReactNode {
     setDraftTrigger(host.compactionCountTrigger === null ? '' : String(host.compactionCountTrigger))
     setDraftRearm(rearmDraftOf(host))
     setDraftDrainMin(drainDraftOf(host))
-  }, [stats, dirty, draft])
+    if (!templateDirty) setDraftTemplate(templateDraftOf(host.handoffTemplate))
+  }, [stats, dirty, draft, templateDirty])
 
   /**
    * P2-8：保存失败 → 草稿回滚成**宿主当前值**并提示。
    * 原实现只 `setNotice`，于是开关停在"用户改过但没存成功"的位置，下一次 patch
    * 还在脏草稿上合并。
    * @param message - 给用户看的提示。
+   * @param options - `dropTemplateDraft`：这次保存的就是模板，失败要把模板草稿也回滚。
    */
-  const rollbackToHost = useCallback((message: string) => {
+  const rollbackToHost = useCallback((message: string, options: { dropTemplateDraft?: boolean } = {}) => {
     pendingSave.current = undefined
     setNotice(message)
     setDirty(false)
     const host = stats?.config
+    // 模板草稿：只有"这次保存的就是模板"或"模板本来没改动"时才回滚；否则保留用户正在写的内容。
+    if (options.dropTemplateDraft === true || !templateDirty) {
+      setDraftTemplate(templateDraftOf(host?.handoffTemplate))
+      setTemplateDirty(false)
+    }
     if (host === undefined) return
     setDraft(host)
     setDraftMb(String(bytesToMb(host.sessionVolumeBytes)))
@@ -931,7 +977,7 @@ export function SettingsPanel(props: { ctx: HandoffClientCtx }): ReactNode {
     setDraftDrainMin(drainDraftOf(host))
     // 新会话三项也要跟着回滚，否则下拉会停在"用户改过但没存成功"的位置。
     setSessionChoice(sessionDraftFromConfig(host as SessionDefaultsHost))
-  }, [stats])
+  }, [stats, templateDirty])
 
   const patch = useCallback(async (next: Partial<ConfigPayload>) => {
     const remote = remoteOf(ctx)
@@ -939,6 +985,8 @@ export function SettingsPanel(props: { ctx: HandoffClientCtx }): ReactNode {
       setNotice('宿主半边的 remote.sessionHandoff 没挂上，改不了设置')
       return
     }
+    /** 这次保存的是不是「交接模板」本身（决定失败/成功时怎么处理模板草稿）。 */
+    const savingTemplate = Object.prototype.hasOwnProperty.call(next, 'handoffTemplate')
     const merged = { ...(draft ?? ({} as ConfigPayload)), ...next }
     setDraft(merged)
     setDirty(true)
@@ -951,32 +999,51 @@ export function SettingsPanel(props: { ctx: HandoffClientCtx }): ReactNode {
       result = unwrapRemote(await remote.updateConfig(next as Record<string, unknown>))
     } catch (thrown) {
       setSaving(false)
-      rollbackToHost(`保存失败：${thrown instanceof Error ? thrown.message : String(thrown)}`)
+      rollbackToHost(`保存失败：${thrown instanceof Error ? thrown.message : String(thrown)}`, { dropTemplateDraft: savingTemplate })
       return
     }
     setSaving(false)
     // ⚠️ **两层 ok**（2026-10-14 PK-030）：外层 `result.ok` 是网关信封、内层 `value.ok` 才是宿主的结果。
     //    以前只看外层 ⇒ 宿主落盘失败（ok:false + error）也会被显示成"已保存"，用户完全无感。
     if (!result.ok) {
-      rollbackToHost(`保存失败：${result.error}`)
+      rollbackToHost(`保存失败：${result.error}`, { dropTemplateDraft: savingTemplate })
       return
     }
     const value = result.value as UpdatePayload | undefined
     if (value?.ok !== true) {
-      rollbackToHost(`保存失败：${value?.error ?? '未知原因'}`)
+      rollbackToHost(`保存失败：${value?.error ?? '未知原因'}`, { dropTemplateDraft: savingTemplate })
       return
     }
     // P2-8：以宿主返回值为准刷新草稿、dirty 归零，并标记"等 stats 追上"。
     pendingSave.current = { before: stats?.config ?? value.config, after: value.config }
     setDraft(value.config)
-    setDraftMb(String(bytesToMb(value.config.sessionVolumeBytes)))
-    setDraftTrigger(value.config.compactionCountTrigger === null ? '' : String(value.config.compactionCountTrigger))
-    setDraftRearm(rearmDraftOf(value.config))
-    setDraftDrainMin(drainDraftOf(value.config))
-    setDirty(false)
+    // 只刷新**这次提交过**的数字草稿：用户先改了体积、随后点了别的开关/保存模板时，
+    // 没提交的那份输入不能被静默冲掉（2026-11-11 复核 P2-4）。
+    const submitted = (key: keyof ConfigPayload) => Object.prototype.hasOwnProperty.call(next, key)
+    if (submitted('sessionVolumeBytes')) setDraftMb(String(bytesToMb(value.config.sessionVolumeBytes)))
+    if (submitted('compactionCountTrigger')) {
+      setDraftTrigger(value.config.compactionCountTrigger === null ? '' : String(value.config.compactionCountTrigger))
+    }
+    if (submitted('askRearmPercent')) setDraftRearm(rearmDraftOf(value.config))
+    if (submitted('subagentDrainTimeoutMin')) setDraftDrainMin(drainDraftOf(value.config))
+    // 模板草稿：这次存的就是模板、或模板本来没改动 → 跟宿主走；否则保留用户还没保存的编辑。
+    if (savingTemplate || !templateDirty) {
+      setDraftTemplate(templateDraftOf(value.config.handoffTemplate))
+      setTemplateDirty(false)
+    }
+    // 还有没提交的手写草稿（数字 / 模板）时，全局 dirty 不能清零，
+    // 否则下一轮 stats 会把草稿同步回旧值 —— 用户看到自己写的字/数字"自己变回去"。
+    const numbersDraftLeft = (
+      (!submitted('sessionVolumeBytes') && draftMb !== String(bytesToMb(value.config.sessionVolumeBytes)))
+      || (!submitted('compactionCountTrigger')
+        && draftTrigger !== (value.config.compactionCountTrigger === null ? '' : String(value.config.compactionCountTrigger)))
+      || (!submitted('askRearmPercent') && draftRearm !== rearmDraftOf(value.config))
+      || (!submitted('subagentDrainTimeoutMin') && draftDrainMin !== drainDraftOf(value.config))
+    )
+    setDirty(savingTemplate ? numbersDraftLeft : (templateDirty || numbersDraftLeft))
     setNotice(value.rejected.length > 0 ? `已保存；忽略了不可改的键：${value.rejected.join(', ')}` : '已保存')
     refresh()
-  }, [ctx, draft, stats, refresh, rollbackToHost])
+  }, [ctx, draft, stats, refresh, rollbackToHost, templateDirty])
 
   const saveNumbers = useCallback(async () => {
     const built = buildConfigPatch({
@@ -996,6 +1063,29 @@ export function SettingsPanel(props: { ctx: HandoffClientCtx }): ReactNode {
     }
     await patch(built.patch)
   }, [draft, draftMb, draftTrigger, draftRearm, draftDrainMin, patch])
+
+  /**
+   * 保存「交接模板」。
+   *
+   * 空串 / 纯空白 = 「用内置模板」：宿主会把这个键从配置里清掉，生成交接文档时
+   * 回落到内置提示词——这就是用户说的"兜底"，不设置也照常能用。
+   * 前端先按同一上限挡一道（宿主还会再挡）。
+   */
+  const saveTemplate = useCallback(async () => {
+    if (draftTemplate.length > MAX_HANDOFF_TEMPLATE_CHARS) {
+      setNotice(`交接模板最多 ${MAX_HANDOFF_TEMPLATE_CHARS} 字，现在 ${draftTemplate.length} 字`)
+      return
+    }
+    await patch({ handoffTemplate: templatePayloadOf(draftTemplate) })
+  }, [draftTemplate, patch])
+
+  /**
+   * 恢复内置模板：**立即保存**（宿主删掉自定义模板键，兜底生效），文本域回到内置模板。
+   * 不再需要"先清空再点保存"两步。
+   */
+  const restoreDefaultTemplate = useCallback(async () => {
+    await patch({ handoffTemplate: HANDOFF_TEMPLATE_DEFAULT })
+  }, [patch])
 
   /**
    * 宿主 config 里"新会话四项"的当前值（用于 `buildSessionDefaultsPatch` 的"只送变化的键"）。
@@ -1289,15 +1379,16 @@ export function SettingsPanel(props: { ctx: HandoffClientCtx }): ReactNode {
         }),
       ),
       // R2（2026-10-14）：安全阀**最后一行** —— 换会话前等子代理交卷的最长时间。
-      // 文案逐字照《冻结口径清单-2026-10-14》§5 / 原型 S1（里层「打断它」「所有子代理交完卷才换会话」加粗）。
+      // R7（2026-11-02）：文案同步「只找在跑的」与「手动最多等 2 分钟」；配置值只影响自动触发。
       h('div', { className: cx(`${CSS_NS}-setting-row`) },
         h('div', { className: cx(`${CSS_NS}-setting-label`) },
           h('div', { className: cx(`${CSS_NS}-setting-label-t`) }, '换会话前，等子代理交卷的最长时间'),
           h('div', { className: cx(`${CSS_NS}-setting-label-d`) },
-            '先请子代理收尾、写它自己的交接文档；到时间还没完的就',
+            '交接前先看有没有子代理在跑：没在跑就直接换。有在跑的先请子代理收尾、写它自己的交接文档；到时间还没完的就',
             h('strong', null, '打断它'),
             '，让它专心写文档。',
-            h('strong', null, '所有子代理交完卷才换会话。'),
+            h('strong', null, '等正在跑的子代理交完卷才换会话。'),
+            `（自动触发按这个值；手动点「换会话」最多等 ${MANUAL_SUBAGENT_DRAIN_TIMEOUT_MIN} 分钟）`,
           ),
         ),
         h('div', { className: cx(`${CSS_NS}-setting-control`, `${CSS_NS}-control-right`) },
@@ -1548,6 +1639,48 @@ export function SettingsPanel(props: { ctx: HandoffClientCtx }): ReactNode {
         ),
     ),
 
+    // —— 交接模板（2026-11-11 新增：用户可改提示词并保存；留空用内置模板兜底） ——
+    h('div', { className: cx(`${CSS_NS}-card`) },
+      h('div', { className: cx(`${CSS_NS}-card-head`) },
+        h('h2', { className: cx(`${CSS_NS}-card-title`) }, '交接模板'),
+        h('p', { className: cx(`${CSS_NS}-card-desc`) },
+          '决定交接文档怎么写——自动接力和手动 /handoff 都用这段提示词；',
+          h('strong', null, '模板只有这一份，插件升级时会用新版默认覆盖你改过的内容'),
+          '。下面框里就是当前生效的模板：想改直接改，改完点「保存模板」。',
+        ),
+      ),
+      h('textarea', {
+        className: cx(`${CSS_NS}-template-input`),
+        'aria-label': '交接模板',
+        value: draftTemplate,
+        maxLength: MAX_HANDOFF_TEMPLATE_CHARS,
+        rows: 8,
+        placeholder: '这里是当前生效的交接模板：直接改，改完点「保存模板」。',
+        disabled: saving,
+        onChange: (event: ChangeEvent<HTMLTextAreaElement>) => {
+          setDirty(true)
+          setTemplateDirty(true)
+          setDraftTemplate(event.target.value)
+        },
+      }),
+      h('div', { className: cx(`${CSS_NS}-choice-hint`) },
+        `${draftTemplate.length} / ${MAX_HANDOFF_TEMPLATE_CHARS} 字 · `,
+        (config.handoffTemplate ?? '').trim().length === 0
+          || (config.handoffTemplate ?? '').trim() === HANDOFF_TEMPLATE_DEFAULT.trim()
+          ? '当前：默认模板'
+          : '当前：你保存的模板（插件升级时会被新默认覆盖）',
+        templateDirty ? ' · 有未保存的修改' : '',
+      ),
+      h('div', { className: cx(`${CSS_NS}-actions`) },
+        h(Button, { variant: 'primary', onClick: () => { void saveTemplate() }, disabled: saving, children: saving ? '保存中…' : '保存模板' }),
+        h(Button, { onClick: () => { void restoreDefaultTemplate() }, disabled: saving, children: '重置为默认' }),
+        h(Button, { onClick: () => setTemplatePreviewOpen((open) => !open), disabled: saving, children: templatePreviewOpen ? '收起默认模板' : '查看默认模板' }),
+      ),
+      templatePreviewOpen
+        ? h('pre', { className: cx(`${CSS_NS}-doc-preview`) }, HANDOFF_TEMPLATE_DEFAULT)
+        : null,
+    ),
+
     // —— 决策日志 ——
     h('div', { className: cx(`${CSS_NS}-group`) },
       h('div', { className: cx(`${CSS_NS}-group-title`) }, '决策日志'),
@@ -1714,6 +1847,17 @@ export async function apply(ctx: HandoffClientCtx): Promise<void> {
     ctx.uiConversation.events.register(handoffDefinition)
   }
 
+  // DSH 0.3 把「打开会话」从 `ctx.sessions.open` 移到了 `ctx.uiWorkspace.openSession`；
+  // 0.2.x 只有 `ctx.sessions.open`。按能力探测，两边都能用。
+  const openSession = (sessionId: string): void => {
+    const workspace = ctx.get?.('uiWorkspace') as { openSession?: (id: string) => void } | undefined
+    if (typeof workspace?.openSession === 'function') {
+      workspace.openSession(sessionId)
+      return
+    }
+    ctx.sessions.open?.(sessionId)
+  }
+
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
     {
       name: 'conversation.chat.node',
@@ -1723,12 +1867,12 @@ export async function apply(ctx: HandoffClientCtx): Promise<void> {
         waitAndOpen: async (sessionId: string) => {
           for (let attempt = 0; attempt < 12; attempt += 1) {
             if (ctx.sessions.binding(sessionId) !== undefined) {
-              ctx.sessions.open(sessionId)
+              openSession(sessionId)
               return
             }
             await new Promise((resolve) => window.setTimeout(resolve, 500))
           }
-          ctx.sessions.open(sessionId)
+          openSession(sessionId)
         },
       }),
     },
@@ -1806,7 +1950,7 @@ const CONTRIBUTION = {
     { ...descriptor('readHandoffDoc'), parameters: [param('name'), param('read')], result: codec('readHandoffDoc') },
     { ...descriptor('listHandoffDocs'), parameters: [], result: codec('listHandoffDocs') },
     // S1「新会话用什么样的」：模型目录 + 权限档位表（宿主侧必须同步声明这两条 invocation，
-    // 否则客户端贡献与宿主清单对不上，远程网关会挂不上）。
+    // 否则 `test/typert-manifest.test.mjs` 的"客户端贡献与宿主清单一一对应"会红）。
     { ...descriptor('listModelCatalog'), parameters: [], result: codec('listModelCatalog') },
     { ...descriptor('listPermissionPresets'), parameters: [], result: codec('listPermissionPresets') },
     // R4：卡片技能面板的技能目录（宿主清单必须同步声明，否则上面的"一一对应"断言会红）。

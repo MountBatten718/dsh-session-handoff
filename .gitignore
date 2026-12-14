@@ -1,3 +1,7 @@
 node_modules/
 *.tgz
 lib/client.js.map
+
+
+# 旧代码备份目录（历史副本，不入库）
+_backup_before_events_fix_*/

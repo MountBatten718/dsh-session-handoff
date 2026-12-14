@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # --legacy-peer-deps: @deepseek-ai/* peers are provided by the DSH host at
+      # runtime, not by the public registry; the test/build suite has zero
+      # @deepseek-ai runtime imports.
+      #
+      # 说明：steps 里**不需要** `set -x` / `set -e` —— GitHub Actions 默认以
+      # `bash -e` 执行每个 run，任何一步非 0 退出都立刻让 job 失败，无需手工加壳。
+      - run: npm ci --legacy-peer-deps
+      - run: npm run typecheck
+
+      # test:ci = "不依赖本机 DSH 安装包"的纯逻辑测试集合（脚本由 package.json 定义）。
+      # 它**排除**了下面两个必须在**本机装有 DSH** 时才能跑的测试文件：
+      #   · test/typert-manifest.test.mjs  —— 模块顶层就调用 resolveDshKernelScope()
+      #   · test/spec-conformance.test.mjs —— 模块顶层就调用 resolveDshKernelScope()
+      # 这两个文件在 import 阶段就会去探测 /Applications/... 的 macOS 安装路径，
+      # ubuntu runner 上必然找不到内核 ⇒ resolveDshKernelScope() 直接 throw ⇒ 必红。
+      # 它们属于"本机/真机"门禁（本地用 `npm run test:host` 跑），不在 CI 里跑；
+      # 其中 tokens.css 的一致性校验已改为基线快照 + 环境变量探测，任何机器都能跑。
+      - run: npm run test:ci
+
+      # vitest 组件测试（test/HandoffOpenCard.test.tsx）：以前 CI 从不执行 ⇒ 组件回归无人拦。
+      - run: npm run test:component
+
+      # 构建产物一致性：真的读 lib/client.js，与 src/client/** 重建结果逐字节比对
+      # （改了源码没重新构建 ⇒ 非 0 退出，必红）。
+      - run: npm run build:check

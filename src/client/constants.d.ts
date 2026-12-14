@@ -4,7 +4,7 @@
 // ⚠️ 声明必须与 `lib/constants.mjs` 的运行期实现一致；本文件不参与打包。
 
 declare module '*/constants.mjs' {
-  /** R4（2026-10-17）卡片逐字文案（口径清单 §1）。 */
+  /** R4（2026-10-17）卡片逐字文案（冻结清单 §1）。 */
   export const R4_TEXTS: {
     CARD_TITLE: string
     NOTE_LABEL: string
@@ -59,4 +59,10 @@ declare module '*/constants.mjs' {
   export const MAX_SKILL_REFS: number
   /** 单条技能引用最大码点数。 */
   export const MAX_SKILL_REF_CHARS: number
+
+  /** R7：手动点交接时的等待上限（分钟）；自动触发用配置值。 */
+  export const MANUAL_SUBAGENT_DRAIN_TIMEOUT_MIN: number
+
+  /** 设置页「交接模板」最大字符数（与宿主校验同一来源）。 */
+  export const MAX_HANDOFF_TEMPLATE_CHARS: number
 }

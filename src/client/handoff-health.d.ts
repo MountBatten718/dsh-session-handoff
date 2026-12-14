@@ -1,6 +1,6 @@
 // 宿主半区 `lib/handoff-health.mjs` 的最小类型声明（**只声明客户端真正用到的导出**）。
 //
-// 为什么不放进 lib/：`lib/**` 归宿主半区所有，客户端改动不许越界（任务说明白名单）。
+// 为什么不放进 lib/：`lib/**` 归宿主半区所有，客户端改动不许越界（任务书白名单）。
 // 这里用 **wildcard ambient module 声明**（`*/handoff-health.mjs`）——
 // TS 不接受「相对路径的 ambient module 声明」（`declare module '../../lib/…'` 实测不生效，
 // 仍报 TS7016），而 tsconfig 的 `paths` 又不在本次改动白名单里；
